@@ -2,9 +2,9 @@
 /**
  * PigEarNotcher — universal pig ear-notching identification system.
  *
- * Conventions (universal "1-3-9-27-81" system):
- *   - Pig's RIGHT ear = litter number
- *   - Pig's LEFT  ear = individual pig number (within the litter)
+ * Front view of the pig's head with both ears outstretched to the sides:
+ *   - Pig's RIGHT ear = litter number   → drawn on the VIEWER'S LEFT
+ *   - Pig's LEFT  ear = pig number      → drawn on the VIEWER'S RIGHT
  *   - Each notch position is worth a power of three (1, 3, 9, 27, 81).
  *   - Up to `maxPerPosition` notches per position (default 2), so each ear
  *     reads as a base-3 number: notch count at 3^k is digit k.
@@ -19,8 +19,8 @@
  *   <PigEarNotcher v-model:litter="litter" v-model:pig="pig" />
  *
  * NOTE: which physical corner carries which value varies slightly between
- * curricula. The geometry lives entirely in POSITIONS below — adjust the
- * `value` / coordinates there to match your reference diagram. The on-screen
+ * curricula. All geometry lives in NOTCH_VALUES + GEOMETRY below — edit the
+ * values/coordinates there to match your reference diagram. The on-screen
  * value labels keep it self-documenting regardless.
  */
 import { reactive, computed, watch } from 'vue'
@@ -34,45 +34,64 @@ const props = defineProps({
 
 const emit = defineEmits(['update:litter', 'update:pig'])
 
-// --- Notch positions (edit here to match your curriculum diagram) ----------
-// p   : [x, y] point on the ear edge (SVG viewBox 0 0 200 235)
-// dir : inward direction the notch is cut (need not be normalized)
-// value: power-of-three worth of one notch in this position
-const POSITIONS = [
-  { id: 'tip',      value: 81, p: [100, 216], dir: [0, -1] },
-  { id: 'topRight', value: 27, p: [132, 42],  dir: [-0.3, 1] },
-  { id: 'topLeft',  value: 9,  p: [68, 42],   dir: [0.3, 1] },
-  { id: 'botRight', value: 3,  p: [140, 158], dir: [-0.9, -0.35] },
-  { id: 'botLeft',  value: 1,  p: [60, 158],  dir: [0.9, -0.35] },
+// --- Notch values (powers of three) ----------------------------------------
+const NOTCH_VALUES = [
+  { id: 'tip', value: 81 },
+  { id: 'topOuter', value: 27 },
+  { id: 'topInner', value: 9 },
+  { id: 'botOuter', value: 3 },
+  { id: 'botInner', value: 1 },
 ]
-const POSITIONS_DESC = [...POSITIONS].sort((a, b) => b.value - a.value)
+const NOTCH_DESC = [...NOTCH_VALUES].sort((a, b) => b.value - a.value)
+const MAX_VALUE = NOTCH_VALUES.reduce((s, n) => s + n.value, 0) * props.maxPerPosition
 
-const MAX_VALUE = POSITIONS.reduce((s, p) => s + p.value, 0) * props.maxPerPosition
+// --- Per-ear geometry, absolute coords in the combined viewBox (0 0 620 380)
+// p   : [x, y] point on the ear edge
+// dir : inward direction the notch is cut (need not be normalized)
+const GEOMETRY = {
+  // Pig's right ear → viewer's LEFT, tip pointing left.
+  right: {
+    path: 'M 215 112 C 140 92, 80 110, 58 142 C 85 180, 165 196, 216 182 Z',
+    points: {
+      tip: { p: [66, 142], dir: [1, 0] },
+      topOuter: { p: [112, 108], dir: [0.2, 1] },
+      topInner: { p: [182, 110], dir: [0, 1] },
+      botOuter: { p: [116, 187], dir: [0.2, -1] },
+      botInner: { p: [188, 183], dir: [0, -1] },
+    },
+  },
+  // Pig's left ear → viewer's RIGHT, tip pointing right (mirror of above).
+  left: {
+    path: 'M 405 112 C 480 92, 540 110, 562 142 C 535 180, 455 196, 404 182 Z',
+    points: {
+      tip: { p: [554, 142], dir: [-1, 0] },
+      topOuter: { p: [508, 108], dir: [-0.2, 1] },
+      topInner: { p: [438, 110], dir: [0, 1] },
+      botOuter: { p: [504, 187], dir: [-0.2, -1] },
+      botInner: { p: [432, 183], dir: [0, -1] },
+    },
+  },
+}
 
 const EARS = [
   { key: 'right', title: 'Right Ear', sub: 'Litter No.' },
   { key: 'left', title: 'Left Ear', sub: 'Pig No.' },
 ]
 
-// Smooth shield-shaped ear, tip pointing down.
-const EAR_PATH =
-  'M 50 50 C 60 30, 140 30, 150 50 C 168 92, 150 172, 100 222 ' +
-  'C 50 172, 32 92, 50 50 Z'
-
 // --- State: notch counts are the single source of truth --------------------
 const state = reactive({ right: {}, left: {} })
 
 function decode(ear) {
-  return POSITIONS.reduce((s, pos) => s + (state[ear][pos.id] || 0) * pos.value, 0)
+  return NOTCH_VALUES.reduce((s, n) => s + (state[ear][n.id] || 0) * n.value, 0)
 }
 
 function encode(ear, num) {
   let n = Math.max(0, Math.min(MAX_VALUE, Math.floor(num || 0)))
   const obj = {}
-  for (const pos of POSITIONS_DESC) {
-    const c = Math.min(props.maxPerPosition, Math.floor(n / pos.value))
-    if (c) obj[pos.id] = c
-    n -= c * pos.value
+  for (const nv of NOTCH_DESC) {
+    const c = Math.min(props.maxPerPosition, Math.floor(n / nv.value))
+    if (c) obj[nv.id] = c
+    n -= c * nv.value
   }
   state[ear] = obj
 }
@@ -128,59 +147,64 @@ function wedge(p, dir, halfW, depth, outset) {
 
 // Render data for one ear: counts, wedge polygons, label position.
 function notchesFor(ear) {
-  return POSITIONS.map((pos) => {
-    const count = state[ear][pos.id] || 0
-    const d = norm(pos.dir)
+  const geo = GEOMETRY[ear]
+  return NOTCH_VALUES.map((nv) => {
+    const pt = geo.points[nv.id]
+    const count = state[ear][nv.id] || 0
+    const d = norm(pt.dir)
     const t = [-d[1], d[0]]
     const polys = []
     if (count === 1) {
-      polys.push(wedge(pos.p, pos.dir, 15, 36, 6))
+      polys.push(wedge(pt.p, pt.dir, 15, 34, 6))
     } else if (count >= 2) {
-      const off = 17
+      const off = 16
       for (let i = 0; i < count; i++) {
         const k = i - (count - 1) / 2
-        const c = [pos.p[0] + t[0] * off * k, pos.p[1] + t[1] * off * k]
-        polys.push(wedge(c, pos.dir, 10, 34, 6))
+        const c = [pt.p[0] + t[0] * off * k, pt.p[1] + t[1] * off * k]
+        polys.push(wedge(c, pt.dir, 9, 32, 6))
       }
     }
-    const labelPos = [pos.p[0] - d[0] * 17, pos.p[1] - d[1] * 17]
-    return { ...pos, count, polys, labelPos }
+    const labelPos = [pt.p[0] - d[0] * 16, pt.p[1] - d[1] * 16]
+    return { id: nv.id, value: nv.value, p: pt.p, count, polys, labelPos }
   })
 }
 </script>
 
 <template>
   <div class="pen" :class="{ 'pen--readonly': readonly }">
-    <div class="pen__ears">
-      <div v-for="ear in EARS" :key="ear.key" class="pen__ear">
-        <header class="pen__head">
-          <span class="pen__title">{{ ear.title }}</span>
-          <span class="pen__sub">{{ ear.sub }}</span>
-        </header>
+    <svg class="pen__svg" viewBox="0 0 620 380" role="img"
+         :aria-label="`Pig head front view. Litter number ${litter}, pig number ${pig}.`">
+      <!-- Head (front view) -->
+      <path class="pen__face"
+            d="M 200 135 C 195 95, 425 95, 420 135 C 450 210, 385 315, 310 335 C 235 315, 170 210, 200 135 Z" />
+      <ellipse class="pen__snout" cx="310" cy="278" rx="46" ry="33" />
+      <ellipse class="pen__nostril" cx="293" cy="278" rx="6" ry="12" />
+      <ellipse class="pen__nostril" cx="327" cy="278" rx="6" ry="12" />
+      <ellipse class="pen__eye" cx="258" cy="190" rx="11" ry="13" />
+      <ellipse class="pen__eye" cx="362" cy="190" rx="11" ry="13" />
 
-        <svg class="pen__svg" viewBox="0 0 200 235" role="img"
-             :aria-label="`${ear.title}, ${ear.sub} ${ear.key === 'right' ? litter : pig}`">
-          <path class="pen__earshape" :d="EAR_PATH" />
+      <!-- Ears + notches -->
+      <g v-for="ear in EARS" :key="ear.key">
+        <path class="pen__earshape" :d="GEOMETRY[ear.key].path" />
+        <g v-for="n in notchesFor(ear.key)" :key="n.id">
+          <polygon v-for="(poly, i) in n.polys" :key="i" class="pen__notch" :points="poly" />
+          <circle class="pen__dot" :cx="n.p[0]" :cy="n.p[1]" r="2.5" />
+          <text class="pen__valtext" :x="n.labelPos[0]" :y="n.labelPos[1]"
+                text-anchor="middle" dominant-baseline="middle">{{ n.value }}</text>
+          <circle class="pen__hit" :cx="n.p[0]" :cy="n.p[1]" r="22"
+                  @click="cycle(ear.key, n.id)" />
+        </g>
+      </g>
+    </svg>
 
-          <g v-for="n in notchesFor(ear.key)" :key="n.id">
-            <!-- notch cuts -->
-            <polygon v-for="(poly, i) in n.polys" :key="i" class="pen__notch" :points="poly" />
-            <!-- value guide + label -->
-            <circle class="pen__dot" :cx="n.p[0]" :cy="n.p[1]" r="2.5" />
-            <text class="pen__val" :x="n.labelPos[0]" :y="n.labelPos[1]"
-                  text-anchor="middle" dominant-baseline="middle">{{ n.value }}</text>
-            <!-- click target -->
-            <circle class="pen__hit" :cx="n.p[0]" :cy="n.p[1]" r="24"
-                    @click="cycle(ear.key, n.id)" />
-          </g>
-        </svg>
-
-        <div class="pen__readout">
-          <input class="pen__num" type="number" min="0" :max="MAX_VALUE"
-                 :disabled="readonly"
-                 :value="ear.key === 'right' ? litter : pig"
-                 @input="ear.key === 'right' ? (litter = +$event.target.value) : (pig = +$event.target.value)" />
-        </div>
+    <div class="pen__readouts">
+      <div v-for="ear in EARS" :key="ear.key" class="pen__readout">
+        <span class="pen__title">{{ ear.title }}</span>
+        <span class="pen__sub">{{ ear.sub }}</span>
+        <input class="pen__num" type="number" min="0" :max="MAX_VALUE"
+               :disabled="readonly"
+               :value="ear.key === 'right' ? litter : pig"
+               @input="ear.key === 'right' ? (litter = +$event.target.value) : (pig = +$event.target.value)" />
       </div>
     </div>
 
@@ -198,32 +222,22 @@ function notchesFor(ear) {
 .pen {
   --pen-bg: #ffffff;
   --pen-ear: #f4c2c2;
+  --pen-face: #f8d3d3;
+  --pen-snout: #eab4ba;
   --pen-ear-line: #b23a6b;
   --pen-accent: #b23a6b;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color: #2a2a2a;
   display: inline-block;
   background: var(--pen-bg);
+  max-width: 100%;
 }
-.pen__ears {
-  display: flex;
-  gap: 1.5rem;
-  justify-content: center;
-}
-.pen__ear {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-.pen__head {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  margin-bottom: 0.25rem;
-}
-.pen__title { font-weight: 700; font-size: 0.95rem; }
-.pen__sub { font-size: 0.75rem; color: #777; }
-.pen__svg { width: 180px; height: auto; touch-action: manipulation; }
+.pen__svg { display: block; width: 520px; max-width: 100%; height: auto; touch-action: manipulation; }
+
+.pen__face { fill: var(--pen-face); stroke: var(--pen-ear-line); stroke-width: 2.5; stroke-linejoin: round; }
+.pen__snout { fill: var(--pen-snout); stroke: var(--pen-ear-line); stroke-width: 2; }
+.pen__nostril { fill: var(--pen-ear-line); }
+.pen__eye { fill: #3a2b2b; }
 
 .pen__earshape {
   fill: var(--pen-ear);
@@ -238,28 +252,35 @@ function notchesFor(ear) {
   stroke-linejoin: round;
 }
 .pen__dot { fill: var(--pen-ear-line); opacity: 0.45; }
-.pen__val {
+.pen__valtext {
   fill: var(--pen-accent);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 700;
   opacity: 0.85;
   pointer-events: none;
   user-select: none;
 }
-.pen__hit {
-  fill: transparent;
-  cursor: pointer;
-}
+.pen__hit { fill: transparent; cursor: pointer; }
 .pen--readonly .pen__hit { cursor: default; }
 .pen__hit:hover { fill: var(--pen-accent); fill-opacity: 0.12; }
 .pen--readonly .pen__hit:hover { fill: transparent; }
 
-.pen__readout { margin-top: 0.4rem; }
+.pen__readouts {
+  display: flex;
+  justify-content: space-between;
+  gap: 2rem;
+  margin-top: 0.25rem;
+  padding: 0 1.5rem;
+}
+.pen__readout { display: flex; flex-direction: column; align-items: center; }
+.pen__title { font-weight: 700; font-size: 0.95rem; }
+.pen__sub { font-size: 0.75rem; color: #777; }
 .pen__num {
   width: 5rem;
   text-align: center;
   font-size: 1.1rem;
   font-weight: 700;
+  margin-top: 0.25rem;
   padding: 0.25rem;
   border: 1px solid #ccc;
   border-radius: 6px;
@@ -273,7 +294,7 @@ function notchesFor(ear) {
   gap: 1rem;
   flex-wrap: wrap;
 }
-.pen__hint { font-size: 0.78rem; color: #555; margin: 0; max-width: 26rem; }
+.pen__hint { font-size: 0.78rem; color: #555; margin: 0; max-width: 30rem; text-align: center; }
 .pen__reset {
   border: 1px solid var(--pen-accent);
   background: transparent;
